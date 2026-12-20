@@ -15,7 +15,7 @@ refactor: true
   #timeline-container {
     position: fixed;
     top: 0;
-    left: 260px;
+    left: var(--sidebar-w, 260px);
     right: 0;
     bottom: 0;
     overflow: hidden;
@@ -39,7 +39,7 @@ refactor: true
   #tutorial-overlay {
     position: fixed;
     top: 0;
-    left: 260px;
+    left: var(--sidebar-w, 260px);
     right: 0;
     bottom: 0;
     background: rgba(26, 26, 26, 0.85);
@@ -143,7 +143,7 @@ refactor: true
   #sidebar-toggle {
     position: fixed;
     top: 16px;
-    left: 270px;
+    left: calc(var(--sidebar-w, 260px) + 10px);
     width: 44px;
     height: 44px;
     background: rgba(42, 42, 42, 0.9);
