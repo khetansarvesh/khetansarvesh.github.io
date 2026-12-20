@@ -490,16 +490,15 @@ refactor: true
     { year: 2024.58, tracks: [1, 2] },       // Experience ↔ Education (Piramal → UMD)
     { year: 2025.42, tracks: [1, 2] },       // Education ↔ Experience (UMD → Strategy)
     { year: 2025.83, tracks: [0, 1, 2] },    // All tracks (ROMA start, Sentient + UMD overlap)
-    { year: 2026.08, tracks: [0, 1, 2] },    // All tracks (SERA start)
-    { year: 2026.25, tracks: [0, 1, 2] },    // All tracks (EvoSkill start)
+    { year: 2026.08, tracks: [0, 1] },       // Research ↔ Experience (SERA start)
+    { year: 2026.25, tracks: [0, 1] },       // Research ↔ Experience (EvoSkill start)
     { year: 2026.5,  tracks: [0, 1, 2] },    // All tracks (Pramaana start)
   ];
 
   const CONNECTOR_SNAP_DIST = 18;  // how close car must be (in pixels) to use a connector
 
-  // Badges: blocks with a `logo` show assets/img/logos/<logo>.png under their name
+  // Blocks with a `logo` get a landmark building with assets/img/logos/<logo>.png on its roof
   const LOGO_DIR = "{{ '/assets/img/logos' | relative_url }}";
-  const BADGE_R  = 23;
 
   // Tag colors for chalk text
   const TAG_COLORS = {
@@ -635,6 +634,48 @@ refactor: true
     }
   }
 
+  // Landmark building with a logo on its roof. Drawn twice: dark (part of the city) and lit (overlay).
+  // Returns the roof rectangle so the logo can be placed on it.
+  function drawLandmark(g, plot, accent, lit, cx, cy, rand) {
+    const { x1, y1, x2, y2 } = plot, size = x2 - x1;
+    const lean = size * 0.2;
+    const sx = Phaser.Math.Clamp(((x1 + x2) / 2 - cx) / cx * lean * 2, -lean, lean);
+    const sy = lean;                                            // always below centre, so it leans down
+    const bx1 = x1 + Math.max(0, -sx), bx2 = x2 - Math.max(0, sx), by1 = y1, by2 = y2 - sy;
+    const base = [[bx1, by1], [bx2, by1], [bx2, by2], [bx1, by2]];
+    const roof = base.map(p => [p[0] + sx, p[1] + sy]);
+    const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    const quad = (pts, color, alpha) => {
+      g.fillStyle(color, alpha);
+      g.fillPoints(pts.map(p => ({ x: p[0], y: p[1] })), true);
+    };
+
+    if (!lit) { g.fillStyle(0x0a0b0c, 1); g.fillRect(x1, y1, size, y2 - y1); }
+
+    [[0, true], [1, sx < -1], [3, sx > 1]].forEach(([n, visible]) => {
+      if (!visible) return;
+      const m = (n + 1) % 4, b0 = base[n], b1 = base[m], t0 = roof[n], t1 = roof[m];
+      quad([b0, b1, t1, t0], lit ? 0x2a241a : (n ? 0x101213 : 0x17191b), 1);
+      const at = (u, v) => lerp(lerp(b0, b1, u), lerp(t0, t1, u), v);
+      const cols = Math.max(3, Math.round(size / 8)), floors = Math.max(1, Math.round(Math.abs(n ? sx : sy) / 4.5));
+      for (let c = 0; c < cols; c++) {
+        for (let f = 0; f < floors; f++) {
+          const on = lit && rand() < 0.62;
+          quad([at((c + 0.2) / cols, (f + 0.2) / floors), at((c + 0.8) / cols, (f + 0.2) / floors),
+            at((c + 0.8) / cols, (f + 0.8) / floors), at((c + 0.2) / cols, (f + 0.8) / floors)],
+            on ? 0xffd98a : 0x2b2e31, on ? 0.95 : 0.6);
+        }
+      }
+    });
+
+    const [rx, ry] = roof[0], rw = bx2 - bx1, rh = by2 - by1;
+    g.fillStyle(lit ? 0x24282d : 0x1d2022, 1);
+    g.fillRect(rx, ry, rw, rh);
+    g.lineStyle(lit ? 2 : 1, lit ? accent : 0xb8bbbe, lit ? 1 : 0.3);
+    g.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+    return { x: rx + rw / 2, y: ry + rh / 2, size: Math.min(rw, rh) };
+  }
+
   // ── Scene ──────────────────────────────────────────────────────────────────────
   class TimelineScene extends Phaser.Scene {
     constructor() { super({ key: 'Timeline' }); }
@@ -646,30 +687,59 @@ refactor: true
       });
     }
 
-    // Round chalk badge with the block's logo; hidden until the car arrives
-    createBadge(b, x, y) {
-      const key = 'logo-' + b.logo;
-      if (!b.logo || !this.textures.exists(key)) return null;    // no logo, or it failed to load → name only
+    // Pick a spot under each logo block for its landmark, clear of the vertical lines crossing that band
+    placeLandmarks(H) {
+      const k = Phaser.Math.Clamp(H / 900, 1, 1.8);
+      const years = [2019, 2022, 2024, 2025, 2026, 2027];
+      this.landmarks = {};
+      BLOCK_DEFS.filter(b => b.logo).forEach(b => {
+        const ti = this.tracks.findIndex(t => t.id === b.track), t = this.tracks[ti];
+        const x1 = xOfYear(b.startYear), x2 = xOfYear(b.endYear), mid = (x1 + x2) / 2;
+        const isLast = ti === this.tracks.length - 1;
+        const lines = isLast
+          ? [...years, ...BLOCK_DEFS.filter(o => o.track !== 'research').map(o => o.startYear),
+            ...BLOCK_DEFS.filter(o => o.track === b.track).map(o => o.endYear)].map(xOfYear)
+          : CONNECTORS.filter(c => c.tracks.includes(ti) && c.tracks.includes(ti + 1)).map(c => xOfYear(c.year));
+        const margin = isLast ? 5 : 11;
+        const top = t.y + BLOCK_H / 2 + 32;                       // just below the name
+        const room = (isLast ? H - 50 : this.tracks[ti + 1].y - ROAD_HALF - 3) - top;
 
-      const g = this.add.graphics();
-      g.fillStyle(0x1c1c1c, 0.95);
-      g.fillCircle(0, 0, BADGE_R);
-      g.lineStyle(2, b.chalk, 0.95);
-      g.strokeCircle(0, 0, BADGE_R);
-
-      const img = this.add.image(0, 0, key);
-      img.setScale(30 / Math.max(img.width, img.height));
-      return this.add.container(x, y, [g, img]).setScale(0);
+        let spot = null;
+        for (let size = Math.min(72 * k, room); size >= 30 && !spot; size -= 2) {
+          for (let off = 0; off <= Math.max(size / 2, (x2 - x1) / 2) && !spot; off += 2) {
+            spot = [mid + off, mid - off].map(x => ({ x, size }))
+              .find(c => lines.every(l => Math.abs(l - c.x) >= size / 2 + margin)) || null;
+          }
+        }
+        spot = spot || { x: mid, size: Math.min(34, room) };      // very narrow screens: accept crossing a line
+        const half = spot.size / 2;
+        this.landmarks[b.id] = {
+          band: ti + 1, x: spot.x,
+          x1: Math.round(spot.x - half), x2: Math.round(spot.x + half), y1: Math.round(top), y2: Math.round(top + spot.size),
+        };
+      });
     }
 
-    // Pop the badge in, then let it float gently
-    revealBadge(badge) {
-      this.tweens.add({
-        targets: badge, scale: 1, duration: 500, ease: 'Back.easeOut',
-        onComplete: () => this.tweens.add({
-          targets: badge, y: badge.y - 4, duration: 1100, ease: 'Sine.easeInOut', yoyo: true, repeat: -1,
-        }),
-      });
+    // Logo on a roof; returns null if the image failed to load
+    addRoofLogo(b, roof) {
+      const key = 'logo-' + b.logo;
+      if (!this.textures.exists(key)) return null;
+      const img = this.add.image(roof.x, roof.y, key);
+      return img.setScale(roof.size * 0.74 / Math.max(img.width, img.height));
+    }
+
+    // Lit version of a landmark, hidden until the car arrives
+    createLights(b, W, H) {
+      const lm = this.landmarks[b.id];
+      const g = this.add.graphics();
+      const roof = drawLandmark(g, lm, b.chalk, true, W / 2, H / 2, cityRandom(lm.x1));
+      const logo = this.addRoofLogo(b, roof);
+      return this.add.container(0, 0, logo ? [g, logo] : [g]).setAlpha(0);
+    }
+
+    // Lights flicker on and stay on
+    switchOn(lights) {
+      this.tweens.add({ targets: lights, alpha: 1, duration: 900, ease: 'Bounce.easeOut' });
     }
 
     // A packed city filling everything between the roads under the tracks and lanes
@@ -699,12 +769,21 @@ refactor: true
         const lanes = CONNECTORS.filter(c => c.tracks.includes(band - 1) && c.tracks.includes(band))
           .map(c => xOfYear(c.year)).sort((a, b) => a - b);
         const plots = [];
+        const marks = Object.values(this.landmarks).filter(m => m.band === band).sort((a, b) => a.x - b.x);
+        const fill = (xa, ya, xb, yb) => { if (xb - xa > 1 && yb - ya > 1) splitPlots(xa, ya, xb, yb, unit, rand, plots); };
+        // Fill one city block, leaving the exact footprint of any landmark in it
+        const fillBlock = (xa, xb) => {
+          marks.filter(m => m.x > xa && m.x < xb).forEach(m => {
+            fill(xa, top, m.x1, bottom);
+            fill(m.x1, top, m.x2, m.y1);
+            fill(m.x1, m.y2, m.x2, bottom);
+            xa = m.x2;
+          });
+          fill(xa, top, xb, bottom);
+        };
         let x = 0;
-        lanes.forEach(lx => {
-          if (lx - 9 > x) splitPlots(x, top, lx - 9, bottom, unit, rand, plots);
-          x = lx + 9;
-        });
-        splitPlots(x, top, W, bottom, unit, rand, plots);
+        lanes.forEach(lx => { fillBlock(x, lx - 9); x = lx + 9; });
+        fillBlock(x, W);
 
         plots.forEach(pl => {
           const isCalm = calm.some(c => pl.x2 > c[0] && pl.x1 < c[2] && pl.y2 > c[1] && pl.y1 < c[3]);
@@ -717,6 +796,10 @@ refactor: true
         });
       }
 
+      const roofs = BLOCK_DEFS.filter(b => this.landmarks[b.id]).map(b => ({
+        b, roof: drawLandmark(g, this.landmarks[b.id], b.chalk, false, W / 2, H / 2, cityRandom(1)),
+      }));
+
       // Faint kerbs along the main roads
       g.lineStyle(1, CHALK, 0.12);
       this.tracks.forEach(t => [-1, 1].forEach(side =>
@@ -727,6 +810,14 @@ refactor: true
       g.generateTexture('city', Math.ceil(W), Math.ceil(H));
       g.destroy();
       this.add.image(0, 0, 'city').setOrigin(0, 0).setAlpha(0.85);
+
+      // Unlit logos, then the lit overlays
+      this.lights = {};
+      roofs.forEach(({ b, roof }) => {
+        const dim = this.addRoofLogo(b, roof);
+        if (dim) dim.setAlpha(0.16);
+        this.lights[b.id] = this.createLights(b, W, H);
+      });
     }
 
     create() {
@@ -751,6 +842,7 @@ refactor: true
 
       const chalkFont = '"Gochi Hand", cursive';
 
+      this.placeLandmarks(H);
       this.buildCity(W, H);
 
       // ── Title ────────────────────────────────────────────────────────────────────
@@ -996,14 +1088,12 @@ refactor: true
           labelOrigin = 0;
         }
         // Create label but start hidden - will reveal when car enters
-        const blockLabel = this.add.text((x1 + x2) / 2, labelYPos, b.short, {
+        const landmark = this.landmarks[b.id];
+        const blockLabel = this.add.text(landmark ? landmark.x : (x1 + x2) / 2, labelYPos, b.short, {
           fontFamily: chalkFont, fontSize: '14px', color: '#fdfbf3',
         }).setOrigin(0.5, labelOrigin).setShadow(1, 1, '#000', 3, false, true).setAlpha(0);
 
-        // Logo badge sits below the name
-        const badge = this.createBadge(b, (x1 + x2) / 2, labelYPos + blockLabel.height + BADGE_R + 6);
-
-        this.blockObjects.push({ def: b, x1, x2, trackId: b.track, label: blockLabel, badge, revealed: false });
+        this.blockObjects.push({ def: b, x1, x2, trackId: b.track, label: blockLabel, lights: this.lights[b.id], revealed: false });
       });
 
       // ── Car ────────────────────────────────────────────────────────────────────
@@ -1283,7 +1373,7 @@ refactor: true
               duration: 400,
               ease: 'Power2'
             });
-            if (bo.badge) this.revealBadge(bo.badge);
+            if (bo.lights) this.switchOn(bo.lights);
           }
           break;
         }
