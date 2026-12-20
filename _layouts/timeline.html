@@ -395,7 +395,7 @@ refactor: true
         'Minor in Data Science',
         'TA for Linear Optimization',
       ],
-      gpa: 'GPA  3.77 / 4.0', short: 'BITS Pilani' },
+      gpa: 'GPA  3.77 / 4.0', short: 'BITS Pilani', logo: 'bits' },
 
     { id: 'piramal',  track: 'experience', startYear: 2021.42, endYear: 2024.67, chalk: 0xff9e80,
       tag: '', tagLabel: '', year: '',
@@ -406,7 +406,7 @@ refactor: true
         'Upgraded unimodal → multimodal RAG (VLMs): +35% retrieval relevance',
         'LLMOps: CI/CD LLM deploys on ECS/Docker → −30% build latency',
       ],
-      short: 'Piramal Capital and Housing Finance' },
+      short: 'Piramal Capital and Housing Finance', logo: 'piramal' },
 
     { id: 'umd',      track: 'education',  startYear: 2024.58, endYear: 2026.42, chalk: 0x90caf9,
       tag: '', tagLabel: '', year: '',
@@ -415,7 +415,7 @@ refactor: true
       points: [
         'TA for Machine Learning (×2)',
       ],
-      gpa: 'GPA  3.90 / 4.0', short: 'University of Maryland, College Park' },
+      gpa: 'GPA  3.90 / 4.0', short: 'University of Maryland, College Park', logo: 'umd' },
 
     { id: 'strategy', track: 'experience', startYear: 2025.42, endYear: 2025.67, chalk: 0xff9e80,
       tag: '', tagLabel: '', year: '',
@@ -426,7 +426,7 @@ refactor: true
         'RAG Azure Blob connector: 1-click ingest of 1,000+ files, 10+ formats',
         'Long-context LLM-as-Judge evaluator → 94% agreement with humans',
       ],
-      short: 'Strategy' },
+      short: 'Strategy', logo: 'strategy' },
 
     { id: 'sentient', track: 'experience', startYear: 2025.83, endYear: 2026.42, chalk: 0xff9e80,
       tag: '', tagLabel: '', year: '',
@@ -438,15 +438,15 @@ refactor: true
         'Agentic harness tracing (Harbor ATIF) merged into official repo',
         'MCP Sidecar architecture for secure agent tool hosting',
       ],
-      short: 'Sentient Labs' },
+      short: 'Sentient Labs', logo: 'sentient' },
 
     // Current job: runs to the end of the road
     { id: 'pramaana', track: 'experience', startYear: 2026.5, endYear: YEAR_END, chalk: 0xff9e80,
       tag: '', tagLabel: '', year: '',
       title: '',
-      role: 'AI Research · Palo Alto, SF · Jul 2026 – Present',
+      role: 'AI Research · Palo Alto, SF',
       points: [],
-      short: 'Pramaana Labs' },
+      short: 'Pramaana Labs', logo: 'pramaana' },
 
     // Research Track
     { id: 'alexnet', track: 'research', startYear: 2022.08, endYear: 2022.42, chalk: 0xce93d8,
@@ -509,6 +509,10 @@ refactor: true
 
   const CONNECTOR_SNAP_DIST = 18;  // how close car must be (in pixels) to use a connector
 
+  // Badges: blocks with a `logo` show assets/img/logos/<logo>.png under their name
+  const LOGO_DIR = "{{ '/assets/img/logos' | relative_url }}";
+  const BADGE_R  = 23;
+
   // Tag colors for chalk text
   const TAG_COLORS = {
     education: '#90caf9',
@@ -544,6 +548,39 @@ refactor: true
   // ── Scene ──────────────────────────────────────────────────────────────────────
   class TimelineScene extends Phaser.Scene {
     constructor() { super({ key: 'Timeline' }); }
+
+    preload() {
+      BLOCK_DEFS.forEach(b => {
+        const key = 'logo-' + b.logo;
+        if (b.logo && !this.textures.exists(key)) this.load.image(key, LOGO_DIR + '/' + b.logo + '.png');
+      });
+    }
+
+    // Round chalk badge with the block's logo; hidden until the car arrives
+    createBadge(b, x, y) {
+      const key = 'logo-' + b.logo;
+      if (!b.logo || !this.textures.exists(key)) return null;    // no logo, or it failed to load → name only
+
+      const g = this.add.graphics();
+      g.fillStyle(0x1c1c1c, 0.95);
+      g.fillCircle(0, 0, BADGE_R);
+      g.lineStyle(2, b.chalk, 0.95);
+      g.strokeCircle(0, 0, BADGE_R);
+
+      const img = this.add.image(0, 0, key);
+      img.setScale(30 / Math.max(img.width, img.height));
+      return this.add.container(x, y, [g, img]).setScale(0);
+    }
+
+    // Pop the badge in, then let it float gently
+    revealBadge(badge) {
+      this.tweens.add({
+        targets: badge, scale: 1, duration: 500, ease: 'Back.easeOut',
+        onComplete: () => this.tweens.add({
+          targets: badge, y: badge.y - 4, duration: 1100, ease: 'Sine.easeInOut', yoyo: true, repeat: -1,
+        }),
+      });
+    }
 
     create() {
       const H = this.scale.height;
@@ -805,12 +842,6 @@ refactor: true
         } else if (b.id === 'evoskill') {
           labelYPos = track.y - BLOCK_H / 2 - 14;  // closer to bar
           labelOrigin = 1;
-        } else if (b.track === 'research' && b.id !== 'sera') {
-          labelYPos = track.y - BLOCK_H / 2 - 14;
-          labelOrigin = 1;
-        } else if (b.id === 'strategy') {
-          labelYPos = track.y - BLOCK_H / 2 - 14;
-          labelOrigin = 1;
         } else {
           labelYPos = track.y + BLOCK_H / 2 + 10;
           labelOrigin = 0;
@@ -820,7 +851,10 @@ refactor: true
           fontFamily: chalkFont, fontSize: '14px', color: '#fdfbf3',
         }).setOrigin(0.5, labelOrigin).setShadow(1, 1, '#000', 3, false, true).setAlpha(0);
 
-        this.blockObjects.push({ def: b, x1, x2, trackId: b.track, label: blockLabel, revealed: false });
+        // Logo badge sits below the name
+        const badge = this.createBadge(b, (x1 + x2) / 2, labelYPos + blockLabel.height + BADGE_R + 6);
+
+        this.blockObjects.push({ def: b, x1, x2, trackId: b.track, label: blockLabel, badge, revealed: false });
       });
 
       // ── Car ────────────────────────────────────────────────────────────────────
@@ -1100,6 +1134,7 @@ refactor: true
               duration: 400,
               ease: 'Power2'
             });
+            if (bo.badge) this.revealBadge(bo.badge);
           }
           break;
         }
