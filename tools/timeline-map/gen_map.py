@@ -29,7 +29,7 @@ SEED = 2026
 WM, HM = 2880, 1440            # size of the finished map in pixels
 SS = 2                         # supersampling factor while drawing
 ROWS = [0.30 * HM, 0.50 * HM, 0.70 * HM]   # avenue centre lines = the game's three tracks
-AVE_HALF = 20                  # half-width of those avenues
+AVE_HALF = 13                  # half-width of those avenues
 
 rnd = random.Random(SEED)
 nrng = np.random.default_rng(SEED)
@@ -197,6 +197,20 @@ def headland(pts, reach=62, top=395, bottom=515, fade=150):
 SHORE_R, EAST_HWY = headland(SHORE_R), headland(EAST_HWY)
 
 
+# Diagonal avenues the car can drive on, as points in image pixels. Wherever one crosses two of the ROWS, the
+# game has a lane: keep DIAGONALS in _layouts/timeline.html the same. Ends beyond the rows are scenery.
+DIAGONALS = [
+    [(700, -30), (1060, 432), (1330, 720), (1560, 1008), (1612, 1150)],
+    [(1800, -30), (1510, 432), (1200, 720), (900, 1008)],
+    [(480, -30), (700, 432), (930, 720), (1180, 1008), (1400, 1470)],
+    [(1290, -30), (1650, 432), (1920, 720)],
+    [(2060, -30), (1960, 432), (1680, 720)],
+    [(1640, 720), (1800, 1008)],
+    [(1800, 720), (1500, 1008)],
+    [(1900, -30), (2190, 432), (2380, 720)],
+]
+
+
 def stack(a, b, n, gap):
     """n equal intervals between a and b separated by gap."""
     size = (b - a - (n - 1) * gap) / n
@@ -258,6 +272,7 @@ def build_layout():
         'lredge':    (LineString([(RX(757), RY(600)), (RX(890), C_Y)]), 14),
         'canal':     (LineString([(RX(215), RY(560)), (RX(405), RY(640)), (RX(640), RY(700))]), 16),
     }
+    aves.update({f'diagonal{i}': (LineString(p), 18) for i, p in enumerate(DIAGONALS)})
     L['aves'] = aves
     rows = [box(-80, y - AVE_HALF, WM + 80, y + AVE_HALF) for y in ROWS]
     L['rows'] = rows
@@ -276,8 +291,6 @@ def build_layout():
     special('park', RX(455), rows_n[2][0], RX(556), rows_n[3][1])               # the square in the north-centre grid
     special('park', RX(890) + 11, rows_n[2][0], RX(947) - 10, rows_n[3][1])     # the east-side square
     special('complex', RX(528), rows_n[6][0], RX(590), rows_n[7][1])            # courtyard institution
-    special('hall', RX(498), rows_n[6][0], RX(517), rows_n[7][1])               # long pale hall beside it
-    special('linear', RX(776), B_Y + AVE_HALF, RX(802), C_Y - AVE_HALF)
     special('linear', RX(776), C_Y + AVE_HALF, RX(802), RY(596))
     special('depot', RX(1035), RY(545), RX(1150), RY(622), -35)                 # rows of long sheds, lower right
     special('rotary', RX(362), RY(548), RX(408), RY(594))
@@ -305,7 +318,7 @@ def build_layout():
              vs=lambda a, b: stack(AVE_HALF, C_Y - B_Y - AVE_HALF, 3, ST) + stack(C_Y - B_Y + AVE_HALF + 2, C_Y - B_Y + AVE_HALF + 480, 6, ST)),
         dict(name='les', poly=P([(xb, B_Y), (WM + 300, B_Y), (WM + 300, C_Y), (RX(890), C_Y), (RX(757), RY(600)),
                                  (RX(850), RY(690)), (RX(950), HM + 30), (RX(612), HM + 30)]), frame=Frame(0),
-             us=lambda a, b: stack(RX(612) + 4, RX(776) - ST, 4, ST) + stack(RX(802) + ST, RX(903), 3, ST)
+             us=lambda a, b: stack(RX(612) + 4, RX(776) - ST, 4, ST) + [(RX(776), RX(802))] + stack(RX(802) + ST, RX(903), 3, ST)
              + between([RX(985), RX(1068), RX(1150)], [18, 16, 16], RX(903) + ST, b),
              vs=lambda a, b: stack(B_Y + AVE_HALF, C_Y - AVE_HALF, 2, ST) + stack(C_Y + AVE_HALF, C_Y + AVE_HALF + 480, 4, ST), merge=0.04),
         dict(name='lr', poly=P([(RX(890), C_Y), (WM + 300, C_Y), (WM + 300, HM + 30), (RX(950), HM + 30),
@@ -1145,7 +1158,7 @@ def draw_roads(cv_, L):
                     yy += 2.1
     # wide avenues: a few cars under way
     for name, (ln, w) in L['aves'].items():
-        if w < 16:
+        if w < 16 or name.startswith('diagonal'):            # the game draws its own lane line on the diagonals
             continue
         for off in (-w * 0.2, w * 0.2):
             for x, y, da in along(ln, 14, 50):
