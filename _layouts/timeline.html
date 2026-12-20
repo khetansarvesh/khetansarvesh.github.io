@@ -693,6 +693,23 @@ refactor: true
       for (let i = 0; i < n; i++) routeBand(this.lanes.filter(l => l.top === i && !l.diagonal), ys[i], ys[i + 1], tight);
       routeBand(this.dateLines, ys[n] + BLOCK_H / 2, H - 38, { pair: 2, reach: 110, apart: 5 });
       this.lanes.filter(l => l.diagonal).forEach(l => { l.points = [[l.x1, ys[l.top]], [l.x2, ys[l.bottom]]]; });
+
+      // Dead ends: roads that leave the outer tracks and stop at a date label or the top edge. Points run outwards.
+      const shorten = (points, by) => {                           // stop the car just before the label
+        const pts = [...points];
+        while (pts.length > 2 && Math.hypot(pts.at(-1)[0] - pts.at(-2)[0], pts.at(-1)[1] - pts.at(-2)[1]) <= by) pts.pop();
+        const [ax, ay] = pts.at(-2), [bx, by2] = pts.at(-1), t = Math.max(0, 1 - by / Math.hypot(bx - ax, by2 - ay));
+        pts[pts.length - 1] = [ax + (bx - ax) * t, ay + (by2 - ay) * t];
+        return pts;
+      };
+      this.deadEnds = [
+        ...this.dateLines.map(l => ({ track: n, dir: 1, points: shorten([[l.x, ys[n]], ...l.points], 16) })),
+        ...this.monthLines.map(l => ({ track: 0, dir: -1, points: shorten([[l.x, ys[0]], ...[...l.points].reverse()], 16) })),
+        ...this.upperRoads.map(r => {
+          const t = (r.y2 - 50) / (r.y2 - r.y1);
+          return { track: 0, dir: -1, points: [[r.x2, r.y2], [r.x2 + (r.x1 - r.x2) * t, 50]] };
+        }),
+      ];
     }
 
     // The street plan as a grid to find routes in; null if it failed to load
@@ -1202,6 +1219,7 @@ refactor: true
       this.carY = this.tracks[2].y;
       this.carTargetY = this.carY;
       this.carLane = null;             // the lane being driven along, while switching tracks
+      this.deadEnd = null;             // the dead-end road the car is on, if any
       this.carVX = 0;
       this.carFacing = 1;
 
@@ -1414,9 +1432,12 @@ refactor: true
         }
         if (this.carLane.next >= points.length) {
           this.carY = this.carTargetY;
+          if (this.carLane.goingBack) this.deadEnd = null;
           this.carLane = null;
         }
         this.initMusic();
+      } else if (this.deadEnd) {
+        this.carVX = 0;                                           // parked at the end: only the way back is open
       } else {
         // Normal horizontal movement
         if (this.cursors.left.isDown) {
@@ -1438,8 +1459,26 @@ refactor: true
       const trySwitch = (dir) => {
         if (isSwitchingTracks) return false;  // Can't switch while already switching
         
+        if (this.deadEnd) {
+          if (dir === this.deadEnd.dir) return false;
+          this.carLane = { points: [...this.deadEnd.points].reverse(), next: 1, goingBack: true };
+          this.carTargetY = this.tracks[this.targetTrackIdx].y;
+          return true;
+        }
+
         const newIdx = this.targetTrackIdx + dir;
-        if (newIdx < 0 || newIdx >= this.tracks.length) return false;
+        if (newIdx < 0 || newIdx >= this.tracks.length) {
+          // No track that way, but there may be a dead-end road
+          const off = r => Math.abs(this.carX - r.points[0][0]);
+          const road = this.deadEnds.filter(r => r.track === this.targetTrackIdx && r.dir === dir && off(r) <= CONNECTOR_SNAP_DIST)
+            .sort((p, q) => off(p) - off(q))[0];
+          if (!road) return false;
+          this.carX = road.points[0][0];
+          this.deadEnd = road;
+          this.carLane = { points: road.points, next: 1 };
+          this.carTargetY = road.points.at(-1)[1];
+          return true;
+        }
 
         // Take the nearest lane between the current and target tracks, if the car is close enough to its end
         const lane = this.lanes.filter(l => l.top === Math.min(this.targetTrackIdx, newIdx))
@@ -1465,7 +1504,7 @@ refactor: true
       let hit = null;
       let hitBlockObj = null;
       for (const bo of this.blockObjects) {
-        if (bo.trackId === currentTrackId && this.carX >= bo.x1 - 5 && this.carX <= bo.x2 + 5) {
+        if (!this.deadEnd && bo.trackId === currentTrackId && this.carX >= bo.x1 - 5 && this.carX <= bo.x2 + 5) {
           hit = bo.def;
           hitBlockObj = bo;
           // Reveal the label when car enters (stays visible after)
@@ -1484,8 +1523,8 @@ refactor: true
       }
 
       // ── Update chalk info text (progressive reveal) ────────────────────────────
-      // Hide info when switching tracks (on vertical lanes)
-      if (isSwitchingTracks) {
+      // Hide info when the car is off the tracks (on lanes and dead ends)
+      if (isSwitchingTracks || this.deadEnd) {
         this.infoTag.setAlpha(0);
         this.infoYear.setAlpha(0);
         this.infoTitle.setAlpha(0);
