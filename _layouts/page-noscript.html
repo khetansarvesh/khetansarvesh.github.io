@@ -19,6 +19,13 @@
   <!-- Theme style -->
   <link rel="stylesheet" href="{{ '/assets/css/:THEME.css' | replace: ':THEME', site.theme | relative_url }}">
 
+  <!-- Sidebar width for the full-screen layouts; must match the theme, which widens it on large screens.
+       Inline so a stale cached stylesheet can't leave content overlapping the sidebar. -->
+  <style>
+    :root { --sidebar-w: 260px; }
+    @media all and (min-width: 1650px) { :root { --sidebar-w: 300px; } }
+  </style>
+
   <!-- Font Awesome Icons (used by sidebar) -->
   {% include origin-type.html %}
   <link rel="stylesheet" href="{{ site.data.origin[type].fontawesome.css | relative_url }}">

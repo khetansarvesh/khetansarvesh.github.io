@@ -54,15 +54,3 @@
 .profile-wrapper {
   position: relative;
 }
-
-/* Sidebar width, used by the full-screen layouts (timeline, resume, contact).
-   Must match the theme, which widens the sidebar on large screens. */
-:root {
-  --sidebar-w: 260px;
-}
-
-@media all and (min-width: 1650px) {
-  :root {
-    --sidebar-w: 300px;
-  }
-}
