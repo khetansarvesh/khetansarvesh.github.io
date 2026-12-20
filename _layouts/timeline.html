@@ -516,28 +516,32 @@ refactor: true
   ];
 
   // Diagonal avenues painted into the map picture, as points in its pixels (2880 x 1440); the points sit on the
-  // track rows (432 = research, 720 = experience, 1008 = education) or beyond the top edge. Same as DIAGONALS in tools/timeline-map/gen_map.py.
+  // track rows (432 = research, 720 = experience, 1008 = education) or beyond the top edge.
+  // Two of them also go on above the research track in the picture; the lines from the month labels run there.
+  // Otherwise the same as DIAGONALS in tools/timeline-map/gen_map.py, which also lists the scenery at the far ends.
   const MAP_W = 2880, MAP_H = 1440;
   const DIAGONALS = [
     [[700, -30], [1060, 432], [1330, 720], [1560, 1008]],
     [[1800, -30], [1510, 432], [1200, 720], [900, 1008]],
     [[480, -30], [700, 432], [930, 720], [1180, 1008]],
     [[1290, -30], [1650, 432], [1920, 720]],
-    [[2060, -30], [1960, 432], [1680, 720]],
+    [[1960, 432], [1680, 720]],
     [[1640, 720], [1800, 1008]],
     [[1800, 720], [1500, 1008]],
-    [[1900, -30], [2190, 432], [2380, 720]],
+    [[2190, 432], [2380, 720]],
   ];
 
   const YEAR_LABELS = [2019, 2022, 2024, 2025, 2026, 2027];      // the skipped periods have no label
+
+  const MONTH_LABEL_Y = 60;        // the lines from the month labels at the top start here
 
   const CONNECTOR_SNAP_DIST = 18;  // how close car must be (in pixels) to use a connector
 
   // Blocks with a `logo` get a landmark building with assets/img/logos/<logo>.png on its roof
   const LOGO_DIR = "{{ '/assets/img/logos' | relative_url }}";
 
-  // Street plan of the map picture below the bottom track, also made by gen_map.py
-  const STREETS_URL = "{{ '/assets/img/timeline-streets.png' | relative_url }}";
+  // Street plan of the map picture, also made by gen_map.py
+  const STREETS_URL = "{{ '/assets/img/timeline-street-plan.png' | relative_url }}";
 
   // Tag colors for chalk text
   const TAG_COLORS = {
@@ -626,7 +630,7 @@ refactor: true
       CONNECTORS.forEach(c => {
         for (let i = 0; i < this.tracks.length - 1; i++) {
           if (c.tracks.includes(i) && c.tracks.includes(i + 1)) {
-            this.lanes.push({ top: i, bottom: i + 1, x1: xOfYear(c.year), x2: xOfYear(c.year) });
+            this.lanes.push({ top: i, bottom: i + 1, x: xOfYear(c.year), x1: xOfYear(c.year), x2: xOfYear(c.year) });
           }
         }
       });
@@ -652,23 +656,43 @@ refactor: true
     buildDateLines() {
       const years = [...YEAR_LABELS, ...BLOCK_DEFS.filter(b => b.track !== 'research').map(b => b.startYear),
         ...BLOCK_DEFS.filter(b => b.track === 'education').map(b => b.endYear)];
-      this.dateLines = [...new Set(years.map(xOfYear))].sort((a, b) => a - b).map(x => ({ x }));
+      this.dateLines = [...new Set(years.map(xOfYear))].map(x => ({ x }));
+      // ... and the ones from the month labels at the top down to the research track
+      this.monthLines = BLOCK_DEFS.filter(b => b.track === 'research').map(b => ({ x: xOfYear(b.startYear) }));
     }
 
-    // Lead each of those lines to its label along the streets of the map picture, with a bend halfway.
-    // Neighbours bend opposite ways unless they are close together.
-    routeDateLines(W, H) {
-      const top = this.tracks[this.tracks.length - 1].y + BLOCK_H / 2, bottom = H - 38;
+    // Where text can appear above the top track, as [x1, y1, x2, y2]
+    findTextAreas(W) {
+      const centre = LEFT_PAD + (W - LEFT_PAD - 40) * 0.5, y = this.tracks[0].y;
+      this.textAreas = [[LEFT_PAD, 40, LEFT_PAD + 285, 100], [centre - 265, 105, centre + 265, 215],
+        ...BLOCK_DEFS.filter(b => b.id === 'roma' || b.id === 'evoskill').map(b => {
+          const x = (xOfYear(b.startYear) + xOfYear(b.endYear)) / 2;
+          return [x - 32, y - 54, x + 32, y - 18];
+        })];
+    }
+
+    // Lead the lanes between the tracks and the lines to the date labels along the streets of the map picture,
+    // each with a bend halfway. Neighbours bend opposite ways unless they are close together.
+    routeAll(W, H) {
+      const plan = this.streetPlan = this.readStreets(W, H);
       const swing = 18 * Phaser.Math.Clamp(H / 900, 1, 1.6);
-      const plan = this.readStreets(W, H);
-      let side = -1, last = -Infinity;
-      this.dateLines.forEach(line => {
-        if (line.x - last > swing * 2) side = -side;
-        last = line.x;
-        const bend = [line.x + side * swing, (top + bottom) / 2];
-        line.points = plan ? plan.route([line.x, top], bend, [line.x, bottom]) : [[line.x, top], bend, [line.x, bottom]];
-      });
-      this.streetPlan = plan;
+      // Lines nearer to each other than `pair` swings bend the same way. None strays further than `reach` from its
+      // date, and later lines keep `apart` pixels away.
+      const routeBand = (lines, y1, y2, { pair, reach, apart }) => {
+        let side = -1, last = -Infinity;
+        [...lines].sort((a, b) => a.x - b.x).forEach(line => {
+          if (line.x - last > swing * pair) side = -side;
+          last = line.x;
+          const from = [line.x, y1], bend = [line.x + side * swing, (y1 + y2) / 2], to = [line.x, y2];
+          line.points = plan ? plan.route(from, bend, to, reach, apart) : [from, bend, to];
+        });
+      };
+      const ys = this.tracks.map(t => t.y), n = ys.length - 1;
+      const tight = { pair: 4, reach: swing * 1.5, apart: 10 };
+      routeBand(this.monthLines, MONTH_LABEL_Y, ys[0] - BLOCK_H / 2, { ...tight, reach: swing });
+      for (let i = 0; i < n; i++) routeBand(this.lanes.filter(l => l.top === i && !l.diagonal), ys[i], ys[i + 1], tight);
+      routeBand(this.dateLines, ys[n] + BLOCK_H / 2, H - 38, { pair: 2, reach: 110, apart: 5 });
+      this.lanes.filter(l => l.diagonal).forEach(l => { l.points = [[l.x1, ys[l.top]], [l.x2, ys[l.bottom]]]; });
     }
 
     // The street plan as a grid to find routes in; null if it failed to load
@@ -682,7 +706,7 @@ refactor: true
       const rgba = ctx.getImageData(0, 0, cols, rows).data;
 
       const mapW = Math.max(W, H * MAP_W / MAP_H), left = (W - mapW) / 2, cw = mapW / cols;
-      const y0 = H * (1 - rows * 4 / MAP_H), ch = (H - y0) / rows;
+      const y0 = 0, ch = H / rows;
       const cellAt = ([x, y]) => Phaser.Math.Clamp(Math.floor((y - y0) / ch), 0, rows - 1) * cols
         + Phaser.Math.Clamp(Math.floor((x - left) / cw), 0, cols - 1);
       const pointAt = i => [left + (i % cols + 0.5) * cw, y0 + (Math.floor(i / cols) + 0.5) * ch];
@@ -700,20 +724,31 @@ refactor: true
           for (let c = a % cols; c <= b % cols; c++) cost[r * cols + c] = Math.max(cost[r * cols + c], extra);
         }
       };
-      avoid(left, y0, left + mapW, y0 + 18 * H / MAP_H, 6);       // head down rather than along the avenue
+      const k = H / MAP_H;
+      this.tracks.forEach(t => avoid(left, t.y - 18 * k, left + mapW, t.y + 18 * k, 6));    // not along the avenues
       avoid(left, H - 34, left + mapW, H, 200);                   // labels
-      Object.values(this.landmarks).filter(m => m.band === this.tracks.length)
-        .forEach(m => avoid(m.x1 - 8, m.y1 - 8, m.x2 + 8, m.y2 + 8, 80));
+      this.textAreas.forEach(t => avoid(...t, 12));
+      // Cross the diagonal avenues, but don't share them
+      const diagonals = this.lanes.filter(l => l.diagonal)
+        .map(l => ({ x1: l.x1, y1: this.tracks[l.top].y, x2: l.x2, y2: this.tracks[l.bottom].y }));
+      [...diagonals, ...this.upperRoads].forEach(r => {
+        const steps = Math.ceil(Math.hypot(r.x2 - r.x1, r.y2 - r.y1) / 4);
+        for (let n = 0; n <= steps; n++) {
+          const x = r.x1 + (r.x2 - r.x1) * n / steps, y = r.y1 + (r.y2 - r.y1) * n / steps;
+          if (y > 0) avoid(x - 5, y - 5, x + 5, y + 5, 4);
+        }
+      });
+      Object.values(this.landmarks).forEach(m => avoid(m.x1 - 8, m.y1 - 8, m.x2 + 8, m.y2 + 8, 80));
 
-      // Cheapest way between two cells (Dijkstra), looking at most `reach` columns to either side
-      const reach = Math.ceil(110 / cw);
+      // Cheapest way between two cells (Dijkstra), looking at most `reach` pixels to either side
       const isWater = i => rgba[i * 4] > 50 && rgba[i * 4] < 150;
-      const walk = (from, to) => {
+      const walk = (from, to, reach) => {
         const [a, b] = [pointAt(from), pointAt(to)];
         let open = true;
         for (let t = 0.05; t < 1 && open; t += 0.05) open = isWater(cellAt([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]));
         if (open) return [from, to];                              // straight across the river
-        const lo = Math.min(from % cols, to % cols) - reach, hi = Math.max(from % cols, to % cols) + reach;
+        const lo = Math.min(from % cols, to % cols) - Math.ceil(reach / cw), hi = Math.max(from % cols, to % cols) + Math.ceil(reach / cw);
+        const r0 = Math.floor(Math.min(from, to) / cols), r1 = Math.floor(Math.max(from, to) / cols);
         const best = new Map([[from, 0]]), prev = new Map(), heap = [[0, from]];
         while (heap.length) {
           const [d, i] = heap[0], end = heap.pop();
@@ -734,7 +769,7 @@ refactor: true
           for (let dr = -1; dr <= 1; dr++) {
             for (let dc = -1; dc <= 1; dc++) {
               const c2 = c + dc, r2 = r + dr, j = r2 * cols + c2;
-              if ((!dr && !dc) || c2 < Math.max(0, lo) || c2 > Math.min(cols - 1, hi) || r2 < 0 || r2 >= rows) continue;
+              if ((!dr && !dc) || c2 < Math.max(0, lo) || c2 > Math.min(cols - 1, hi) || r2 < r0 || r2 > r1) continue;
               const d2 = d + (cost[i] + cost[j]) / 2 * (dr && dc ? 1.414 : 1);
               if (d2 >= (best.has(j) ? best.get(j) : Infinity)) continue;
               best.set(j, d2); prev.set(j, i);
@@ -760,7 +795,7 @@ refactor: true
         return far <= tol ? [a, b] : [...simplify(pts.slice(0, at + 1), tol), ...simplify(pts.slice(at), tol).slice(1)];
       };
 
-      const route = (from, bend, to) => {
+      const route = (from, bend, to, reach, apart) => {
         // Put the bend in the middle of the nearest street
         const near = 26 * mapW / MAP_W;
         let mid = cellAt(bend), least = Infinity;
@@ -770,7 +805,7 @@ refactor: true
             if (score < least) { least = score; mid = i; }
           }
         }
-        const trip = [...walk(cellAt(from), mid), ...walk(mid, cellAt(to)).slice(1)], cells = [];
+        const trip = [...walk(cellAt(from), mid, reach), ...walk(mid, cellAt(to), reach).slice(1)], cells = [];
         for (let i = 0; i < trip.length; i++) {                   // skip any there-and-back detour
           for (let j = trip.length - 1; j > i; j--) {
             if (Math.abs(trip[i] % cols - trip[j] % cols) <= 1 && Math.abs(Math.floor(trip[i] / cols) - Math.floor(trip[j] / cols)) <= 1) {
@@ -779,15 +814,14 @@ refactor: true
           }
           cells.push(trip[i]);
         }
-        cells.forEach(i => { const [x, y] = pointAt(i); avoid(x - 5, y - 5, x + 5, y + 5, 9); });   // keep the next lines apart
+        cells.forEach(i => { const [x, y] = pointAt(i); avoid(x - apart, y - 5, x + apart, y + 5, 9); });   // keep the next lines apart
         return simplify([from, ...cells.slice(1, -1).map(pointAt), to], 1.3 * cw);
       };
       return { route, isBuilding };
     }
 
-    // Dashes along the line that starts at x on the bottom track
-    drawDateLine(g, x, dash, gap, jitter) {
-      const points = this.dateLines.reduce((p, q) => Math.abs(q.x - x) < Math.abs(p.x - x) ? q : p).points;
+    // Dashes along a route
+    drawRoute(g, points, dash, gap, jitter) {
       let on = true, left = dash;
       for (let i = 0; i < points.length - 1; i++) {
         const [ax, ay] = points[i], [bx, by] = points[i + 1], len = Math.hypot(bx - ax, by - ay);
@@ -871,17 +905,10 @@ refactor: true
       shade(infoX, 165, 380, 150, 0.5); shade(LEFT_PAD + 140, 68, 210, 60, 0.4);
       [[0, 60, 0.5, 0], [H - 70, 70, 0, 0.6]].forEach(([y, h, a, b]) => { const l = ctx.createLinearGradient(0, y, 0, y + h); l.addColorStop(0, `rgba(5,6,7,${a})`); l.addColorStop(1, `rgba(5,6,7,${b})`); ctx.fillStyle = l; ctx.fillRect(0, y, W, h); });
 
-      // Crossing lanes: side streets between the avenues, shaded along one kerb like the map's own
-      CONNECTORS.forEach(c => {
-        const ys = c.tracks.map(n => this.tracks[n].y), x = Math.round(xOfYear(c.year)), y1 = Math.min(...ys), y2 = Math.max(...ys);
-        ctx.fillStyle = ASPHALT; ctx.fillRect(x - 4, y1, 8, y2 - y1);
-        ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(x + 2, y1, 2, y2 - y1);
-        ctx.fillStyle = 'rgba(150,155,160,0.14)'; ctx.fillRect(x - 5, y1, 1, y2 - y1); ctx.fillRect(x + 4, y1, 1, y2 - y1);
-      });
-      // Where a line to a date label has to leave the streets, cut an alley through the buildings
+      // Where a lane or date line has to leave the streets, cut an alley through the buildings
       if (this.streetPlan) {
         ctx.fillStyle = ASPHALT;
-        this.dateLines.forEach(({ points }) => {
+        [...this.lanes, ...this.dateLines, ...this.monthLines].forEach(({ points }) => {
           for (let i = 0; i < points.length - 1; i++) {
             const [ax, ay] = points[i], [bx, by] = points[i + 1], steps = Math.ceil(Math.hypot(bx - ax, by - ay));
             for (let n = 0; n <= steps; n++) {
@@ -931,7 +958,8 @@ refactor: true
       this.buildLanes(W, H);
       this.buildDateLines();
       this.placeLandmarks(H);
-      this.routeDateLines(W, H);
+      this.findTextAreas(W);
+      this.routeAll(W, H);
       this.buildCity(W, H);
 
       // ── Title ────────────────────────────────────────────────────────────────────
@@ -939,48 +967,20 @@ refactor: true
         fontFamily: chalkFont, fontSize: '36px', color: '#f2efe4',
       }).setShadow(2, 2, '#000', 4, false, true);
 
-      // ── Vertical connector lanes (chalk) — match horizontal track style ───────
+      // ── Lanes between the tracks (chalk) — same dashes as the tracks ──────────
       const connG = this.add.graphics();
-      // Use SAME dash pattern as horizontal tracks: dash=22, gap=10
       const connDash = 22, connGap = 10;
-      
-      CONNECTORS.forEach(conn => {
-        const cx = xOfYear(conn.year);
-        const sortedTracks = [...conn.tracks].sort((a, b) => a - b);
-        const minIdx = sortedTracks[0];
-        const maxIdx = sortedTracks[sortedTracks.length - 1];
-        const y1 = this.tracks[minIdx].y;
-        const y2 = this.tracks[maxIdx].y;
-        // Draw dashed vertical line matching track style
-        connG.lineStyle(1.5, CHALK, 0.65);
-        for (let cy = y1; cy < y2; cy += connDash + connGap) {
-          roughLine(connG, cx, cy, cx, Math.min(cy + connDash, y2), 1.1);
-        }
-      });
+      connG.lineStyle(1.5, CHALK, 0.65);
+      this.lanes.forEach(l => this.drawRoute(connG, l.points, connDash, connGap, 0.8));
 
-      // Same dashes along the diagonal avenues
-      this.lanes.filter(l => l.diagonal).forEach(l => {
-        const ya = this.tracks[l.top].y, yb = this.tracks[l.bottom].y, len = Math.hypot(l.x2 - l.x1, yb - ya);
-        const at = d => [l.x1 + (l.x2 - l.x1) * d / len, ya + (yb - ya) * d / len];
-        for (let d = 0; d < len; d += connDash + connGap) {
-          roughLine(connG, ...at(d), ...at(Math.min(d + connDash, len)), 0.8);
-        }
-      });
-
-      // ... and on up past the research track, leaving out the dashes that would run through text
-      const centre = LEFT_PAD + (W - LEFT_PAD - 40) * 0.5;
-      const textAreas = [[LEFT_PAD, 40, LEFT_PAD + 285, 100], [centre - 265, 105, centre + 265, 215],
-        ...BLOCK_DEFS.filter(b => b.id === 'roma' || b.id === 'evoskill').map(b => {
-          const x = (xOfYear(b.startYear) + xOfYear(b.endYear)) / 2;
-          return [x - 32, this.tracks[0].y - 54, x + 32, this.tracks[0].y - 18];
-        })];
+      // The diagonals go on up past the research track, leaving out the dashes that would run through text
       this.upperRoads.forEach(r => {
         const len = Math.hypot(r.x2 - r.x1, r.y2 - r.y1);
         const at = d => [r.x2 + (r.x1 - r.x2) * d / len, r.y2 + (r.y1 - r.y2) * d / len];
         for (let d = 0; d < len; d += connDash + connGap) {
           const a = at(d), b = at(d + connDash);
           if (b[1] < 50) break;                                   // month labels
-          if (!textAreas.some(t => [a, b].some(p => p[0] > t[0] && p[0] < t[2] && p[1] > t[1] && p[1] < t[3]))) roughLine(connG, ...a, ...b, 0.8);
+          if (!this.textAreas.some(t => [a, b].some(p => p[0] > t[0] && p[0] < t[2] && p[1] > t[1] && p[1] < t[3]))) roughLine(connG, ...a, ...b, 0.8);
         }
       });
 
@@ -1013,7 +1013,7 @@ refactor: true
 
         // Dashed line from the education track down to the year label
         tickG.lineStyle(1.5, CHALK, 0.3);
-        this.drawDateLine(tickG, x, 7, 5, 0.5);
+        this.drawRoute(tickG, this.dateLines.find(l => l.x === x).points, 7, 5, 0.5);
 
         this.add.text(x, H - 40, "'" + String(yr).slice(2), {
           fontFamily: chalkFont, fontSize: '18px', color: '#cfcabb',
@@ -1054,38 +1054,31 @@ refactor: true
       markerG.lineStyle(1.5, CHALK, 0.5);
       const markerDash = 14, markerGap = 8;  // dash pattern like tracks
 
-      // Helper to draw chalk-style vertical dashed line
-      function drawMarkerLine(g, x, y1, y2) {
-        g.lineStyle(1.5, CHALK, 0.5);
-        for (let cy = y1; cy < y2; cy += markerDash + markerGap) {
-          roughLine(g, x, cy, x, Math.min(cy + markerDash, y2), 0.8);
-        }
-      }
+      // The year lines are drawn above; these are the ones to the month labels
+      const isYear = new Set(YEAR_LABELS.map(xOfYear));
+      [...this.dateLines.filter(l => !isYear.has(l.x)), ...this.monthLines]
+        .forEach(l => this.drawRoute(markerG, l.points, markerDash, markerGap, 0.8));
 
       // BITS Pilani start — Aug 2018
       const bitsStartX = xOfYear(2018.67);
-      this.drawDateLine(markerG, bitsStartX, markerDash, markerGap, 0.8);
       this.add.text(bitsStartX, H - 40, 'Aug', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // BITS Pilani end — Jun 2022
       const bitsEndX = xOfYear(2022.42);
-      this.drawDateLine(markerG, bitsEndX, markerDash, markerGap, 0.8);
       this.add.text(bitsEndX, H - 40, 'Jun', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // UMD start — Aug 2024
       const umdStartX = xOfYear(2024.58);
-      this.drawDateLine(markerG, umdStartX, markerDash, markerGap, 0.8);
       this.add.text(umdStartX, H - 40, 'Aug', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // UMD end — May 2026
       const umdEndX = xOfYear(2026.42);
-      this.drawDateLine(markerG, umdEndX, markerDash, markerGap, 0.8);
       this.add.text(umdEndX, H - 40, 'May', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
@@ -1093,64 +1086,52 @@ refactor: true
       // Piramal start — Jun 2021
       const expTrackY = this.tracks[1].y;  // experience track
       const piramalStartX = xOfYear(2021.42);
-      drawMarkerLine(markerG, piramalStartX, expTrackY + BLOCK_H / 2, eduTrackY - BLOCK_H / 2);
-      this.drawDateLine(markerG, piramalStartX, markerDash, markerGap, 0.8);
       this.add.text(piramalStartX, H - 40, 'Jun', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // Strategy start — Jun 2025
       const strategyStartX = xOfYear(2025.42);
-      drawMarkerLine(markerG, strategyStartX, expTrackY + BLOCK_H / 2, eduTrackY - BLOCK_H / 2);
-      this.drawDateLine(markerG, strategyStartX, markerDash, markerGap, 0.8);
       this.add.text(strategyStartX, H - 40, 'Jun', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // Sentient start — Nov 2025
       const sentientStartX = xOfYear(2025.83);
-      drawMarkerLine(markerG, sentientStartX, expTrackY + BLOCK_H / 2, eduTrackY - BLOCK_H / 2);
-      this.drawDateLine(markerG, sentientStartX, markerDash, markerGap, 0.8);
       this.add.text(sentientStartX, H - 40, 'Nov', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
 
       // Pramaana start — Jul 2026 (left-aligned so it doesn't collide with UMD's 'May')
       const pramaanaStartX = xOfYear(2026.5);
-      drawMarkerLine(markerG, pramaanaStartX, expTrackY + BLOCK_H / 2, eduTrackY - BLOCK_H / 2);
-      this.drawDateLine(markerG, pramaanaStartX, markerDash, markerGap, 0.8);
       this.add.text(pramaanaStartX, H - 40, 'Jul', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0, 0);
 
       // Research track markers (labels at TOP)
       const resTrackY = this.tracks[0].y;  // research track
-      const topLabelY = 60;  // top area for labels
+      const topLabelY = MONTH_LABEL_Y;
 
       // AlexNet start — Jan 2022
       const alexnetStartX = xOfYear(2022.08);
-      drawMarkerLine(markerG, alexnetStartX, topLabelY, resTrackY - BLOCK_H / 2);
       this.add.text(alexnetStartX, topLabelY - 18, 'Jan', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 1);
 
       // ROMA start — Nov 2025
       const romaStartX = xOfYear(2025.83);
-      drawMarkerLine(markerG, romaStartX, topLabelY, resTrackY - BLOCK_H / 2);
       this.add.text(romaStartX, topLabelY - 18, 'Nov', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 1);
 
       // SERA start — Feb 2026
       const seraStartX = xOfYear(2026.08);
-      drawMarkerLine(markerG, seraStartX, topLabelY, resTrackY - BLOCK_H / 2);
       this.add.text(seraStartX, topLabelY - 18, 'Feb', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 1);
 
       // EvoSkill start — Apr 2026
       const evoskillStartX = xOfYear(2026.25);
-      drawMarkerLine(markerG, evoskillStartX, topLabelY, resTrackY - BLOCK_H / 2);
       this.add.text(evoskillStartX, topLabelY - 18, 'Apr', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 1);
@@ -1220,6 +1201,7 @@ refactor: true
       this.carX = xOfYear(2018.0);
       this.carY = this.tracks[2].y;
       this.carTargetY = this.carY;
+      this.carLane = null;             // the lane being driven along, while switching tracks
       this.carVX = 0;
       this.carFacing = 1;
 
@@ -1407,30 +1389,33 @@ refactor: true
       const ACC = 850, MAX = 620, DEC = 0.80;
       const VERTICAL_SPEED = 280;  // pixels per second for track switching
 
-      // Check if currently switching tracks (moving vertically)
-      const verticalDiff = this.carTargetY - this.carY;
-      const isSwitchingTracks = Math.abs(verticalDiff) > 3;
+      // Check if currently switching tracks (driving along a lane)
+      const isSwitchingTracks = !!this.carLane;
 
       if (isSwitchingTracks) {
-        // While switching tracks: stop horizontal movement, move vertically
+        // Follow the lane at a steady speed, steering through its corners
         this.carVX = 0;
-        
-        // Follow the lane at a steady speed, whether it is straight or diagonal
-        const { fromX, fromY, toX } = this.carLane;
-        const dx = toX - fromX, dy = this.carTargetY - fromY;
-        const verticalMove = VERTICAL_SPEED * dt * Math.abs(dy) / Math.hypot(dx, dy);
-        if (verticalDiff > 0) {
-          this.carY = Math.min(this.carY + verticalMove, this.carTargetY);
-        } else {
-          this.carY = Math.max(this.carY - verticalMove, this.carTargetY);
+        const { points } = this.carLane;
+        let step = VERTICAL_SPEED * dt, heading = null;
+        while (step > 0 && this.carLane.next < points.length) {
+          const [x, y] = points[this.carLane.next], dx = x - this.carX, dy = y - this.carY, dist = Math.hypot(dx, dy);
+          if (dist > 0.01) heading = Math.atan2(dy, dx);
+          if (dx) this.carFacing = Math.sign(dx);
+          if (dist > step) {
+            this.carX += dx * step / dist; this.carY += dy * step / dist;
+            step = 0;
+          } else {
+            this.carX = x; this.carY = y;
+            step -= dist; this.carLane.next++;
+          }
         }
-        
-        if (Math.abs(this.carTargetY - this.carY) <= 3) this.carY = this.carTargetY;
-        this.carX = fromX + dx * (this.carY - fromY) / dy;
-
-        // Car points along the lane (up = 0°, right = 90°, down = 180°)
-        this.carGfx.setAngle(Phaser.Math.RadToDeg(Math.atan2(dy, dx)) + 90);
-        if (dx) this.carFacing = Math.sign(dx);
+        if (heading !== null) {                                   // the car is drawn pointing up, hence the quarter turn
+          this.carGfx.setRotation(Phaser.Math.Angle.RotateTo(this.carGfx.rotation, heading + Math.PI / 2, 14 * dt));
+        }
+        if (this.carLane.next >= points.length) {
+          this.carY = this.carTargetY;
+          this.carLane = null;
+        }
         this.initMusic();
       } else {
         // Normal horizontal movement
@@ -1458,12 +1443,12 @@ refactor: true
 
         // Take the nearest lane between the current and target tracks, if the car is close enough to its end
         const lane = this.lanes.filter(l => l.top === Math.min(this.targetTrackIdx, newIdx))
-          .map(l => dir > 0 ? { fromX: l.x1, toX: l.x2 } : { fromX: l.x2, toX: l.x1 })
+          .map(l => dir > 0 ? { fromX: l.x1, points: l.points } : { fromX: l.x2, points: [...l.points].reverse() })
           .filter(l => Math.abs(this.carX - l.fromX) <= CONNECTOR_SNAP_DIST)
           .sort((p, q) => Math.abs(this.carX - p.fromX) - Math.abs(this.carX - q.fromX))[0];
         if (lane) {
           this.carX = lane.fromX;                                 // snap to the lane for clean travel
-          this.carLane = { ...lane, fromY: this.carY };
+          this.carLane = { points: lane.points, next: 1 };
           this.targetTrackIdx = newIdx;
           this.carTargetY = this.tracks[newIdx].y;
           return true;
@@ -1575,9 +1560,7 @@ refactor: true
       }
       
       // Update background music (plays when car is moving - horizontally or vertically)
-      const vertDiff = Math.abs(this.carTargetY - this.carY);
-      const isMovingVertically = vertDiff > 3;
-      const effectiveSpeed = isMovingVertically ? 280 : this.carVX;  // Use vertical speed when switching
+      const effectiveSpeed = this.carLane ? 280 : this.carVX;  // Use vertical speed when switching
       this.updateMusic(time, effectiveSpeed);
     }
   }
