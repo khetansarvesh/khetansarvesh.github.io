@@ -440,6 +440,14 @@ refactor: true
       ],
       short: 'Sentient Labs' },
 
+    // Current job: runs to the end of the road
+    { id: 'pramaana', track: 'experience', startYear: 2026.5, endYear: YEAR_END, chalk: 0xff9e80,
+      tag: '', tagLabel: '', year: '',
+      title: '',
+      role: 'AI Research · Palo Alto, SF · Jul 2026 – Present',
+      points: [],
+      short: 'Pramaana Labs' },
+
     // Research Track
     { id: 'alexnet', track: 'research', startYear: 2022.08, endYear: 2022.42, chalk: 0xce93d8,
       tag: '', tagLabel: '', year: '',
@@ -496,6 +504,7 @@ refactor: true
     { year: 2025.83, tracks: [0, 1, 2] },    // All tracks (ROMA start, Sentient + UMD overlap)
     { year: 2026.08, tracks: [0, 1, 2] },    // All tracks (SERA start)
     { year: 2026.25, tracks: [0, 1, 2] },    // All tracks (EvoSkill start)
+    { year: 2026.5,  tracks: [0, 1, 2] },    // All tracks (Pramaana start)
   ];
 
   const CONNECTOR_SNAP_DIST = 18;  // how close car must be (in pixels) to use a connector
@@ -713,6 +722,13 @@ refactor: true
       this.add.text(sentientStartX, H - 40, 'Nov', {
         fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
       }).setOrigin(0.5, 0);
+
+      // Pramaana start — Jul 2026 (left-aligned so it doesn't collide with UMD's 'May')
+      const pramaanaStartX = xOfYear(2026.5);
+      drawMarkerLine(markerG, pramaanaStartX, expTrackY + BLOCK_H / 2, labelY);
+      this.add.text(pramaanaStartX, H - 40, 'Jul', {
+        fontFamily: chalkFont, fontSize: '14px', color: CHALK_CSS,
+      }).setOrigin(0, 0);
 
       // Research track markers (labels at TOP)
       const resTrackY = this.tracks[0].y;  // research track
