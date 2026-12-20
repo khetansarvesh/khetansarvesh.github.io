@@ -10,7 +10,8 @@ height and continue over the water as bridges. The game draws its three tracks o
 so the page must always show the map at full board height (see #timeline-map in the layout).
 
 Usage:  python gen_map.py OUT_DIR [--preview]
-Writes OUT_DIR/timeline-map.png (lossless master) and OUT_DIR/timeline-map.webp.
+Writes OUT_DIR/timeline-map.png (lossless master), OUT_DIR/timeline-map.webp and OUT_DIR/timeline-streets.png;
+the last two go to assets/img.
 Needs numpy, opencv-python-headless, shapely and pillow.
 """
 import math
@@ -1534,10 +1535,33 @@ def shade(cv_):
     return np.clip(np.round(out), 0, 255).astype(np.uint8)
 
 
+def save_streets(L, path):
+    """Street plan below the bottom track, one pixel per 4 x 4 map pixels, for the lines the game routes along it:
+    0 = building, 100 = water, 160 and up = street, brightest along its middle."""
+    top = round(ROWS[2])
+    mask = np.zeros((HM, WM), np.uint8)
+
+    def fill(geom, value):
+        for pg in polys_of(geom):
+            cv2.fillPoly(mask, [np.round(np.array(pg.exterior.coords)).astype(np.int32)], value)
+
+    fill(L['land'], 1)
+    fill(L['far'], 1)
+    water = mask == 0
+    for b in L['blocks'] + L['special']:
+        fill(b['poly'], 0)
+    street = ((mask == 1) & ~water).astype(np.uint8)
+    middle = np.minimum(cv2.distanceTransform(street, cv2.DIST_L2, 5), 9)
+    plan = np.where(water, 100, np.where(street == 1, 160 + middle * 10, 0))[top:]
+    plan = plan.reshape(plan.shape[0] // 4, 4, WM // 4, 4).max(axis=(1, 3))
+    Image.fromarray(plan.astype(np.uint8)).save(path, optimize=True)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else '.'
     t0 = time.time()
     L = build_layout()
+    save_streets(L, out + '/timeline-streets.png')
     if '--preview' in sys.argv:
         preview_layout(L, out + '/layout.png')
         return
